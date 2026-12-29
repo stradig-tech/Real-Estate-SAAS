@@ -1,0 +1,542 @@
+// Production PostgreSQL 16 + PostGIS Prisma Schema for Homelengo Real Estate SaaS
+// Hybrid Shared-Database Multi-Tenant Marketplace Architecture
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [postgis]
+}
+
+enum UserRole {
+  BUYER_RENTER
+  AGENT
+  AGENCY_OWNER
+  MODERATOR
+  SUPER_ADMIN
+}
+
+enum OrganizationType {
+  SOLO_AGENT
+  AGENCY
+}
+
+enum OrgMemberRole {
+  OWNER
+  MANAGER
+  AGENT
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  UNPAID
+}
+
+enum BillingInterval {
+  MONTHLY
+  YEARLY
+}
+
+enum PropertyPurpose {
+  FOR_SALE
+  FOR_RENT
+}
+
+enum PropertyStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  UNDER_OFFER
+  SOLD
+  RENTED
+  EXPIRED
+  REJECTED
+  ARCHIVED
+}
+
+enum GalleryVariant {
+  V1_MOSAIC
+  V2_CAROUSEL
+  V3_MASONRY
+  V4_STAGE_THUMBS
+}
+
+enum InquiryStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  TOUR_SCHEDULED
+  CLOSED_WON
+  CLOSED_LOST
+}
+
+enum TourType {
+  IN_PERSON
+  VIDEO
+}
+
+enum TourStatus {
+  REQUESTED
+  CONFIRMED
+  RESCHEDULED
+  COMPLETED
+  CANCELED
+}
+
+enum HomeVariant {
+  HOME_01
+  HOME_02
+  HOME_03
+  HOME_04
+  HOME_05
+  HOME_06
+}
+
+enum RevisionStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  name            String
+  slug            String    @unique
+  passwordHash    String?
+  role            UserRole  @default(BUYER_RENTER)
+  avatarUrl       String?
+  phone           String?
+  title           String?
+  bio             String?
+  licenseNumber   String?
+  isVerified      Boolean   @default(false)
+  emailVerifiedAt DateTime?
+  socialLinks     Json?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  memberships     OrganizationMember[]
+  properties      Property[]           @relation("AssignedAgent")
+  favorites       SavedProperty[]
+  savedSearches   SavedSearch[]
+  buyerInquiries  Inquiry[]            @relation("BuyerInquiries")
+  agentInquiries  Inquiry[]            @relation("AgentInquiries")
+  buyerBookings   TourBooking[]        @relation("BuyerBookings")
+  agentBookings   TourBooking[]        @relation("AgentBookings")
+  sentMessages    Message[]
+  reviews         Review[]
+  auditLogs       AuditLog[]
+  createdPosts    BlogPost[]
+  createdRevs     SiteRevision[]
+}
+
+model Organization {
+  id               String           @id @default(uuid())
+  name             String
+  slug             String           @unique
+  type             OrganizationType @default(SOLO_AGENT)
+  logoUrl          String?
+  description      String?
+  phone            String?
+  email            String?
+  website          String?
+  address          String?
+  isVerified       Boolean          @default(false)
+  autoApprove      Boolean          @default(false)
+  customDomain     String?          @unique
+  stripeCustomerId String?          @unique
+  featuredCredits  Int              @default(0)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  members      OrganizationMember[]
+  subscription Subscription?
+  properties   Property[]
+  invitations  OrganizationInvitation[]
+}
+
+model OrganizationMember {
+  id             String        @id @default(uuid())
+  organizationId String
+  userId         String
+  memberRole     OrgMemberRole @default(AGENT)
+  joinedAt       DateTime      @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model OrganizationInvitation {
+  id             String        @id @default(uuid())
+  organizationId String
+  email          String
+  memberRole     OrgMemberRole @default(AGENT)
+  token          String        @unique
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  createdAt      DateTime      @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model SubscriptionPlan {
+  id                   String   @id @default(uuid())
+  code                 String   @unique
+  name                 String
+  description          String
+  priceMonthlyCents    Int
+  priceYearlyCents     Int
+  currency             String   @default("USD")
+  maxActiveListings    Int
+  maxFeaturedListings  Int
+  maxTeamSeats         Int
+  analyticsEnabled     Boolean  @default(true)
+  isPopular            Boolean  @default(false)
+  isActive             Boolean  @default(true)
+  sortOrder            Int      @default(0)
+  stripePriceMonthlyId String?
+  stripePriceYearlyId  String?
+  featuresList         Json     // string[]
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                   String             @id @default(uuid())
+  organizationId       String             @unique
+  planId               String
+  status               SubscriptionStatus @default(TRIALING)
+  interval             BillingInterval    @default(MONTHLY)
+  stripeSubscriptionId String?            @unique
+  currentPeriodStart   DateTime           @default(now())
+  currentPeriodEnd     DateTime
+  cancelAtPeriodEnd    Boolean            @default(false)
+  gracePeriodEndsAt    DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan         SubscriptionPlan @relation(fields: [planId], references: [id])
+}
+
+model WebhookEvent {
+  id          String   @id @default(uuid())
+  provider    String   @default("stripe")
+  externalId  String   @unique
+  eventType   String
+  payload     Json
+  processedAt DateTime @default(now())
+}
+
+model PropertyType {
+  id         String     @id @default(uuid())
+  name       String
+  slug       String     @unique
+  icon       String     @default("icon-home")
+  sortOrder  Int        @default(0)
+  properties Property[]
+}
+
+model Amenity {
+  id         String            @id @default(uuid())
+  name       String
+  slug       String            @unique
+  category   String            @default("General")
+  properties PropertyAmenity[]
+}
+
+model LocationCity {
+  id         String     @id @default(uuid())
+  name       String
+  state      String
+  country    String     @default("United States")
+  slug       String     @unique
+  imageUrl   String
+  latitude   Float
+  longitude  Float
+  isFeatured Boolean    @default(false)
+  sortOrder  Int        @default(0)
+  properties Property[]
+}
+
+model Property {
+  id              String          @id @default(uuid())
+  organizationId  String
+  agentUserId     String
+  propertyTypeId  String?
+  cityId          String?
+  title           String
+  slug            String          @unique
+  description     String
+  purpose         PropertyPurpose @default(FOR_SALE)
+  status          PropertyStatus  @default(DRAFT)
+  rejectionReason String?
+  priceCents      BigInt
+  currency        String          @default("USD")
+  pricePeriod     String          @default("TOTAL") // TOTAL | MONTH | YEAR
+  address         String
+  neighborhood    String?
+  zipCode         String?
+  state           String
+  country         String          @default("United States")
+  latitude        Float
+  longitude       Float
+  bedrooms        Int             @default(1)
+  bathrooms       Int             @default(1)
+  rooms           Int             @default(2)
+  garages         Int             @default(1)
+  areaSqft        Float
+  lotSizeSqft     Float?
+  yearBuilt       Int?
+  videoUrl        String?
+  virtualTourUrl  String?
+  galleryVariant  GalleryVariant  @default(V1_MOSAIC)
+  isFeatured      Boolean         @default(false)
+  featuredUntil   DateTime?
+  viewsCount      Int             @default(0)
+  publishedAt     DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  agent        User                @relation("AssignedAgent", fields: [agentUserId], references: [id])
+  propertyType PropertyType?       @relation(fields: [propertyTypeId], references: [id])
+  city         LocationCity?       @relation(fields: [cityId], references: [id])
+  media        PropertyMedia[]
+  floorPlans   PropertyFloorPlan[]
+  amenities    PropertyAmenity[]
+  favorites    SavedProperty[]
+  inquiries    Inquiry[]
+  bookings     TourBooking[]
+  reviews      Review[]
+  conversations Conversation[]
+
+  @@index([status, purpose, priceCents])
+  @@index([organizationId, status])
+  @@index([cityId, status])
+  @@index([latitude, longitude])
+}
+
+model PropertyMedia {
+  id         String   @id @default(uuid())
+  propertyId String
+  url        String
+  kind       String   @default("IMAGE") // IMAGE | VIDEO | PDF
+  caption    String?
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+}
+
+model PropertyFloorPlan {
+  id          String  @id @default(uuid())
+  propertyId  String
+  title       String
+  bedrooms    Int?
+  bathrooms   Int?
+  areaSqft    Float?
+  priceLabel  String?
+  description String?
+  imageUrl    String?
+  sortOrder   Int     @default(0)
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+}
+
+model PropertyAmenity {
+  propertyId String
+  amenityId  String
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  amenity  Amenity  @relation(fields: [amenityId], references: [id], onDelete: Cascade)
+
+  @@id([propertyId, amenityId])
+}
+
+model SavedProperty {
+  userId     String
+  propertyId String
+  createdAt  DateTime @default(now())
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  @@id([userId, propertyId])
+}
+
+model SavedSearch {
+  id             String    @id @default(uuid())
+  userId         String
+  name           String
+  filtersJson    Json
+  alertFrequency String    @default("DAILY") // INSTANT | DAILY | WEEKLY | OFF
+  lastNotifiedAt DateTime?
+  createdAt      DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Inquiry {
+  id            String        @id @default(uuid())
+  propertyId    String
+  buyerUserId   String?
+  agentUserId   String
+  senderName    String
+  senderEmail   String
+  senderPhone   String?
+  message       String
+  status        InquiryStatus @default(NEW)
+  internalNotes String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  buyer    User?    @relation("BuyerInquiries", fields: [buyerUserId], references: [id])
+  agent    User     @relation("AgentInquiries", fields: [agentUserId], references: [id])
+
+  @@index([agentUserId, status])
+}
+
+model Conversation {
+  id         String   @id @default(uuid())
+  propertyId String?
+  subject    String
+  buyerId    String
+  agentId    String
+  updatedAt  DateTime @updatedAt
+  createdAt  DateTime @default(now())
+
+  property Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  messages Message[]
+}
+
+model Message {
+  id             String   @id @default(uuid())
+  conversationId String
+  senderUserId   String
+  body           String
+  isRead         Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderUserId], references: [id], onDelete: Cascade)
+}
+
+model TourBooking {
+  id           String     @id @default(uuid())
+  propertyId   String
+  buyerUserId  String?
+  agentUserId  String
+  visitorName  String
+  visitorEmail String
+  visitorPhone String?
+  tourType     TourType   @default(IN_PERSON)
+  scheduledFor DateTime
+  status       TourStatus @default(REQUESTED)
+  notes        String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  buyer    User?    @relation("BuyerBookings", fields: [buyerUserId], references: [id])
+  agent    User     @relation("AgentBookings", fields: [agentUserId], references: [id])
+}
+
+model Review {
+  id         String   @id @default(uuid())
+  propertyId String
+  userId     String
+  rating     Int
+  title      String?
+  comment    String
+  status     String   @default("APPROVED") // PENDING | APPROVED | REJECTED
+  createdAt  DateTime @default(now())
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model BlogPost {
+  id          String    @id @default(uuid())
+  title       String
+  slug        String    @unique
+  excerpt     String
+  content     String
+  category    String
+  tags        Json      // string[]
+  coverImage  String
+  authorId    String
+  isPublished Boolean   @default(true)
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  author User @relation(fields: [authorId], references: [id])
+}
+
+model NewsletterSubscriber {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
+}
+
+model ContactSubmission {
+  id        String   @id @default(uuid())
+  name      String
+  email     String
+  phone     String?
+  subject   String
+  message   String
+  createdAt DateTime @default(now())
+}
+
+model SiteConfig {
+  id                  String   @id @default("default")
+  publishedRevisionId String?  @unique
+  draftRevisionId     String?  @unique
+  updatedAt           DateTime @updatedAt
+}
+
+model SiteRevision {
+  id                String         @id @default(uuid())
+  versionNumber     Int            @unique
+  label             String
+  status            RevisionStatus @default(DRAFT)
+  activeHomeVariant HomeVariant    @default(HOME_01)
+  themeTokens       Json           // colors, fonts, border radius, header/footer options
+  menusJson         Json           // header, mobile, footer navigation trees
+  seoDefaults       Json           // titleTemplate, metaDescription, ogImage, analyticsId, redirects
+  sectionsJson      Json           // ordered CMS section blocks per homepage/preset
+  createdByUserId   String?
+  publishedAt       DateTime?
+  createdAt         DateTime       @default(now())
+
+  createdBy User? @relation(fields: [createdByUserId], references: [id])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+}
